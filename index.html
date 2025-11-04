@@ -254,6 +254,24 @@
             position: relative;
         }
 
+        .movie-thumb-container {
+            width: 100%;
+            height: 90px;
+            display:flex;
+            align-items:center;
+            justify-content:center;
+            overflow: hidden;
+            margin-bottom: 8px;
+        }
+
+        .movie-thumb {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            border-radius: 8px;
+            display: block;
+        }
+
         .movie-icon {
             font-size: 3rem;
             margin-bottom: 10px;
@@ -650,6 +668,7 @@
             </div>
             
             <button class="control-btn" onclick="document.getElementById('fileInput').click()">📁 Seleccionar Archivo</button>
+            <button class="control-btn" id="uploadButton" onclick="performUpload()" disabled>⬆️ Subir Video</button>
             <button class="control-btn" onclick="hideUploadZone()">❌ Cancelar</button>
         </div>
     </div>
@@ -727,6 +746,8 @@
         let userVideos = [];
         let internetVideos = [];
         let currentVideoData = null;
+    let selectedUploadFile = null;
+    const uploadButtonEl = () => document.getElementById('uploadButton');
 
         // --- Helpers para almacenamiento local (fallback) ---
         function saveLocalData() {
@@ -823,6 +844,12 @@
             document.getElementById('genreInput').value = '';
             document.getElementById('typeInput').value = '';
             document.getElementById('messageContainer').innerHTML = '';
+            selectedUploadFile = null;
+            const btn = uploadButtonEl();
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '⬆️ Subir Video';
+            }
         }
 
         function clearInternetForm() {
@@ -850,16 +877,43 @@
                 return;
             }
 
-            loadLocalVideo(file);
+            // Guardar el archivo seleccionado y habilitar el botón de subir
+            selectedUploadFile = file;
+            const filename = file.name;
+            const container = document.getElementById('messageContainer');
+            container.innerHTML = `<div style="color:#d4af37;">Archivo listo: ${filename}</div>`;
+            const btn = uploadButtonEl();
+            if (btn) btn.disabled = false;
         }
 
         function loadLocalVideo(file) {
+            // Deprecated: uploading is now handled by performUpload()
+            console.warn('loadLocalVideo is deprecated; use performUpload()');
+        }
+
+        // Envia el archivo previamente seleccionado (selectedUploadFile)
+        function performUpload() {
+            if (!selectedUploadFile) {
+                showMessage('Por favor selecciona primero un archivo', 'error');
+                return;
+            }
+
+            const file = selectedUploadFile;
             const title = document.getElementById('localVideoTitleInput').value.trim() || file.name;
             const genre = document.getElementById('genreInput').value || 'Sin clasificar';
             const type = document.getElementById('typeInput').value || 'Video Adicional';
 
             const formData = new FormData();
             formData.append('video', file);
+            formData.append('title', title);
+            formData.append('genre', genre);
+            formData.append('type', type);
+
+            const btn = uploadButtonEl();
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = 'Subiendo...';
+            }
 
             fetch('/upload', {
                 method: 'POST',
@@ -868,24 +922,28 @@
             .then(res => res.json())
             .then(data => {
                 if (data && data.url) {
-                    // recarga desde backend (si está disponible)
                     loadVideosFromBackend();
-                    showMessage('Video agregado exitosamente', 'success');
-                    setTimeout(() => {
-                        hideUploadZone();
-                    }, 1500);
+                    showMessage('Video subido correctamente', 'success');
+                    // limpiar selección
+                    selectedUploadFile = null;
+                    if (fileInput) fileInput.value = '';
+                    if (btn) btn.textContent = '⬆️ Subir Video';
+                    setTimeout(() => hideUploadZone(), 1500);
                 } else {
-                    // si backend responde pero sin url, fallback local
                     addVideoLocally(file, title, genre, type, true);
                     showMessage('Video guardado localmente (el servidor no devolvió la URL)', 'error');
+                    if (btn) btn.textContent = '⬆️ Subir Video';
                     setTimeout(hideUploadZone, 1200);
                 }
             })
             .catch(() => {
-                // Si falla la conexión, guardar localmente y notificar
                 addVideoLocally(file, title, genre, type, true);
                 showMessage('No se pudo conectar al servidor. Video guardado localmente.', 'error');
+                if (btn) btn.textContent = '⬆️ Subir Video';
                 setTimeout(hideUploadZone, 1200);
+            })
+            .finally(() => {
+                if (btn) btn.disabled = false;
             });
         }
 
@@ -985,6 +1043,120 @@
             });
         }
 
+        // Reemplaza el icono dentro de la tarjeta por una miniatura si es posible
+        function setThumbnail(card, video, allowCrossOrigin=false) {
+            const placeholder = card.querySelector('.movie-placeholder');
+            if (!placeholder) return;
+
+            // Crear contenedor para la miniatura
+            const thumbDiv = document.createElement('div');
+            thumbDiv.className = 'movie-thumb-container';
+            thumbDiv.innerHTML = '<div class="movie-icon">🔄</div>';
+            const iconEl = placeholder.querySelector('.movie-icon');
+            if (iconEl) iconEl.replaceWith(thumbDiv);
+
+            const source = video.url || (video.file ? URL.createObjectURL(video.file) : null);
+            if (!source) {
+                // no hay fuente válida
+                thumbDiv.innerHTML = '<div class="movie-icon">🎬</div>';
+                return;
+            }
+
+            generateThumbnail(source, !!video.file, allowCrossOrigin)
+                .then(dataUrl => {
+                    const img = document.createElement('img');
+                    img.className = 'movie-thumb';
+                    img.src = dataUrl;
+                    img.alt = video.name || '';
+                    // Reemplazar contenido del thumbDiv
+                    thumbDiv.innerHTML = '';
+                    thumbDiv.appendChild(img);
+                })
+                .catch(err => {
+                    console.warn('Thumbnail error:', err);
+                    thumbDiv.innerHTML = '<div class="movie-icon">🎬</div>';
+                });
+        }
+
+        // Genera miniatura a partir de una URL o un blob URL.
+        // isBlob: true cuando la fuente es un object URL de File local.
+        function generateThumbnail(src, isBlob = false, allowCrossOrigin = false) {
+            return new Promise((resolve, reject) => {
+                const videoEl = document.createElement('video');
+                videoEl.muted = true;
+                videoEl.playsInline = true;
+                videoEl.preload = 'metadata';
+
+                let handled = false;
+
+                function cleanup() {
+                    try { videoEl.pause(); } catch (e) {}
+                    videoEl.removeAttribute('src');
+                    videoEl.load && videoEl.load();
+                }
+
+                videoEl.addEventListener('loadeddata', () => {
+                    // Seek to 1s or 0 if shorter
+                    const seekTo = Math.min(1, Math.floor(videoEl.duration / 2) || 0);
+                    function onSeeked() {
+                        try {
+                            const canvas = document.createElement('canvas');
+                            canvas.width = Math.min(480, videoEl.videoWidth || 480);
+                            canvas.height = Math.min(270, videoEl.videoHeight || 270);
+                            const ctx = canvas.getContext('2d');
+                            ctx.drawImage(videoEl, 0, 0, canvas.width, canvas.height);
+                            const dataURL = canvas.toDataURL('image/jpeg', 0.7);
+                            handled = true;
+                            cleanup();
+                            resolve(dataURL);
+                        } catch (err) {
+                            cleanup();
+                            reject(err);
+                        }
+                    }
+                    // If already at time, call directly
+                    if (Math.abs(videoEl.currentTime - seekTo) < 0.1) {
+                        onSeeked();
+                    } else {
+                        videoEl.currentTime = seekTo;
+                        videoEl.addEventListener('seeked', onSeeked, { once: true });
+                    }
+                }, { once: true });
+
+                videoEl.addEventListener('error', (e) => {
+                    if (handled) return;
+                    handled = true;
+                    cleanup();
+                    reject(new Error('No se pudo cargar el video para miniatura'));
+                });
+
+                // Timeout fallback
+                const timeout = setTimeout(() => {
+                    if (handled) return;
+                    handled = true;
+                    cleanup();
+                    reject(new Error('Timeout generando miniatura'));
+                }, 5000);
+
+                // Configure source
+                try {
+                    if (!isBlob && !allowCrossOrigin) {
+                        // For same-origin URLs, leave as is
+                        videoEl.src = src;
+                    } else {
+                        // For blobs or when allowed, set crossOrigin if needed
+                        videoEl.crossOrigin = 'anonymous';
+                        videoEl.src = src;
+                    }
+                    // load and play a bit to ensure metadata
+                    videoEl.load();
+                } catch (e) {
+                    clearTimeout(timeout);
+                    reject(e);
+                }
+            });
+        }
+
         function createVideoCard(video, index) {
             const card = document.createElement('div');
             card.className = 'movie-card';
@@ -1004,6 +1176,14 @@
                     </button>
                 </div>
             `;
+
+            // Intentar generar y mostrar miniatura (asíncrono)
+            try {
+                setThumbnail(card, video);
+            } catch (e) {
+                // si falla, dejamos el icono
+                console.warn('No se pudo generar miniatura:', e);
+            }
             
             card.onclick = () => playVideo(video);
             return card;
@@ -1037,6 +1217,8 @@
                         </button>
                     </div>
                 `;
+                // Try to generate thumbnail for internet videos if they are direct video files on same origin
+                try { setThumbnail(card, video, true); } catch(e) { /* ignore */ }
                 
                 card.onclick = () => playInternetVideo(video);
                 internetRow.appendChild(card);
@@ -1419,13 +1601,13 @@
                     userVideos = []; // Limpia antes de llenar
                     userVideos = files.map(f => ({
                         id: Date.now() + Math.random(),
-                        name: f.name,
+                        name: f.title || f.name,
                         // Convertir '/videos/archivo.mp4' -> 'videos/archivo.mp4' (ruta relativa)
                         url: (f.url && f.url.startsWith('/')) ? f.url.slice(1) : (f.url || ('videos/' + f.name)),
-                        genre: 'Sin clasificar',
-                        videoType: 'Video Adicional',
+                        genre: f.genre || 'Sin clasificar',
+                        videoType: f.videoType || 'Video Adicional',
                         isLocal: true,
-                        originalName: f.name
+                        originalName: f.originalName || f.name
                     }));
                     saveLocalData();
                     updateAllVideos();
